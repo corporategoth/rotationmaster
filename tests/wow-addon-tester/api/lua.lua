@@ -19,6 +19,15 @@ put("type", function(value)
   return type(value)
 end)
 
+put("tostring", function(value)
+  if self.secrets[value] then return self:secret(tostring(self:reveal(value))) end
+  return tostring(value)
+end)
+put("tonumber", function(value, base)
+  if self.secrets[value] then error("attempt to convert a secret value to a number", 2) end
+  return tonumber(value, base)
+end)
+
 -- The game's xpcall passes extra arguments on.
 put("xpcall", function(fn, handler, ...)
   local args, count = { ... }, select("#", ...)
@@ -86,9 +95,15 @@ local function split(separators, text, limit)
 end
 
 local function join(separator, ...)
-  local parts = {}
-  for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
-  return table.concat(parts, separator)
+  local parts, hidden = {}, false
+  for i = 1, select("#", ...) do
+    local value = select(i, ...)
+    if self.secrets[value] then value, hidden = self:reveal(value), true end
+    parts[i] = tostring(value)
+  end
+  local out = table.concat(parts, separator)
+  if hidden then return self:secret(out) end
+  return out
 end
 
 put("strtrim", trim)

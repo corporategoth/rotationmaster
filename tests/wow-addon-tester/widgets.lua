@@ -20,13 +20,52 @@ meta.__index = function(object, key)
   local allowed = self.surface.widgets[kind]
   if (allowed and allowed[key]) or (rawget(object, "_backdropTemplate") and BACKDROP[key]) then
     local method = M[key]
-    if method then return method end
+    if method then return self:guardMethod(key, method) end
     local fn = function()
       if self.strict then error("wow-addon-tester: " .. kind .. ":" .. key .. " has no behavior here", 2) end
       self.unmocked[kind .. ":" .. key] = (self.unmocked[kind .. ":" .. key] or 0) + 1
     end
     return fn
   end
+end
+
+-- Methods a protected frame may not run from add-on code in combat, and methods that may be handed a secret.
+local guarded = {}
+function self:guardMethod(name, method)
+  if guarded[name] == nil then
+    local protects = self.surface.protectedMethods[name] or name == "SetAttribute"
+    local takes = not self.edition.secrets or self.surface.secretMethods[name]
+    guarded[name] = function(o, ...)
+      if self.secureDepth == 0 then
+        if not takes then
+          for i = 1, select("#", ...) do
+            if self.secrets[(select(i, ...))] then
+              error(o._kind .. ":" .. name .. "(): secret values cannot be passed by add-on code", 2)
+            end
+          end
+        end
+        if protects and self.inCombat and o.IsProtected and M.IsProtected(o) then
+          self:block("ADDON_ACTION_BLOCKED", o._kind .. ":" .. name)
+          return
+        end
+      end
+      return method(o, ...)
+    end
+  end
+  return guarded[name]
+end
+
+-- Protected itself (a secure template), or the parent of something that is.
+function M.IsProtected(o)
+  if o._protected then return true, true end
+  for _, child in ipairs(o._children) do
+    if M.IsProtected(child) then return true, false end
+  end
+  return false, false
+end
+function M.HasSecretValues(o) return o._secretText ~= nil or o._secretValue ~= nil or o._secretRange ~= nil end
+function M.SetToDefaults(o)
+  o._text, o._secretText, o._value, o._secretValue, o._secretRange = nil, nil, nil, nil, nil
 end
 
 local function new(kind, name, parent)
@@ -286,10 +325,14 @@ function M.CreateAnimationGroup(o, name) return new("AnimationGroup", name, o) e
 function M.CreateAnimation(o, kind, name) return new(kind or "Animation", name, o) end
 
 function M.SetText(o, text)
+  -- A secret is kept hidden from the add-on; the player sees the value.
+  local hidden = self.secrets[text] and text or nil
+  if hidden then text = self:reveal(text) end
   if o._kind == "Button" or o._kind == "CheckButton" then
-    M.GetFontString(o)._text = text
+    M.GetFontString(o)._text, M.GetFontString(o)._secretText = text, hidden
     return
   end
+  o._secretText = hidden
   if o._kind == "FontString" and text ~= nil and not o._font and not o._fontObject then
     error("FontString:SetText(): Font not set", 2)
   end
@@ -297,7 +340,11 @@ function M.SetText(o, text)
   if o._kind == "EditBox" then run(o, "OnTextChanged", false) end
 end
 function M.GetText(o)
-  if o._kind == "Button" or o._kind == "CheckButton" then return o._fontString and o._fontString._text end
+  if o._kind == "Button" or o._kind == "CheckButton" then
+    local label = o._fontString
+    return label and (label._secretText or label._text)
+  end
+  if o._secretText then return o._secretText end
   if o._kind == "EditBox" then return o._text or "" end
   return o._text
 end
@@ -388,17 +435,25 @@ end
 function M.SetChecked(o, on) o._checked = on and true or false end
 function M.GetChecked(o) return o._checked == true end
 
-function M.SetMinMaxValues(o, low, high) o._low, o._high = low, high end
-function M.GetMinMaxValues(o) return o._low or 0, o._high or 0 end
+function M.SetMinMaxValues(o, low, high)
+  o._secretRange = (self.secrets[low] or self.secrets[high]) and { low, high } or nil
+  o._low, o._high = self:reveal(low), self:reveal(high)
+end
+function M.GetMinMaxValues(o)
+  if o._secretRange then return o._secretRange[1], o._secretRange[2] end
+  return o._low or 0, o._high or 0
+end
 function M.SetValueStep(o, step) o._step = step end
 function M.GetValueStep(o) return o._step or 0 end
 function M.SetValue(o, value)
+  o._secretValue = self.secrets[value] and value or nil
+  value = self:reveal(value)
   if o._low then value = math.max(o._low, math.min(value, o._high)) end
   if value == o._value then return end
   o._value = value
   run(o, "OnValueChanged", value, false)
 end
-function M.GetValue(o) return o._value or o._low or 0 end
+function M.GetValue(o) return o._secretValue or o._value or o._low or 0 end
 
 function M.SetScrollChild(o, child) o._scrollChild = child M.SetParent(child, o) end
 function M.GetScrollChild(o) return o._scrollChild end
@@ -473,6 +528,7 @@ rawset(env, "CreateFrame", function(kind, name, parent, template, id)
   if type(parent) == "string" then parent = env[parent] end
   local frame = new(kind, name, parent)
   frame._id = id
+  if tostring(template or ""):find("Secure", 1, true) then frame._protected = true end
   for part_ in tostring(template or ""):gmatch("[^,%s]+") do
     if templates[part_] then
       templates[part_](frame)

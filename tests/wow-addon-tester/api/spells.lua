@@ -77,8 +77,13 @@ local function cooldown(which)
   local cd = found and found.cooldown
   local start, duration = cd and cd.start or 0, cd and cd.duration or 0
   local active = duration > 0 and self.clock < start + duration
-  return { startTime = active and start or 0, duration = active and duration or 0, isEnabled = true,
+  local out = { startTime = active and start or 0, duration = active and duration or 0, isEnabled = true,
     isActive = active, isOnGCD = false, modRate = 1 }
+  -- The times are secret in combat; the three flags never are.
+  if self.edition.secrets and self.inCombat and self.secureDepth == 0 then
+    out.startTime, out.duration = self:secret(out.startTime), self:secret(out.duration)
+  end
+  return out
 end
 define("C_Spell.GetSpellCooldown", cooldown)
 define("GetSpellCooldown", function(which)

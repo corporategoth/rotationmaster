@@ -112,6 +112,7 @@ function self:load_addon(dir, options)
       if keep and file ~= "" then addon.files[#addon.files + 1] = file end
     end
   end
+  self.currentAddon = name
   self.addons[name] = addon
   self.addonOrder[#self.addonOrder + 1] = name
   for _, file in ipairs(addon.files) do loadFile(inside(dir, dir, file), name, addon.namespace, dir) end

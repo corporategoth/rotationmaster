@@ -42,10 +42,26 @@ define("UnitRace", function(token)
   if unit and unit.race then return unit.race, unit.race end
 end)
 define("UnitLevel", field("level", 0))
-define("UnitHealth", field("health", 0))
-define("UnitHealthMax", field("healthMax", 0))
-define("UnitPower", field("power", 0))
-define("UnitPowerMax", field("powerMax", 0))
+-- On retail and Forever health and power are secret to add-ons, and so are the maxima of units no player controls.
+local function playerControlled(token)
+  local unit = self.units[token]
+  return token == "player" or token == "pet" or (unit ~= nil and unit.isPlayer == true)
+end
+local function measured(key, always)
+  local read = field(key, 0)
+  return function(token)
+    local value = read(token)
+    if self.edition.secrets and self.secureDepth == 0 and self.units[token] and (always or not playerControlled(token))
+        and not self.secrets[value] then
+      return self:secret(value)
+    end
+    return value
+  end
+end
+define("UnitHealth", measured("health", true))
+define("UnitHealthMax", measured("healthMax"))
+define("UnitPower", measured("power", true))
+define("UnitPowerMax", measured("powerMax"))
 define("UnitIsDead", field("dead", false))
 define("UnitIsDeadOrGhost", field("dead", false))
 define("UnitIsFriend", function(_, token) return field("friendly", false)(token) end)

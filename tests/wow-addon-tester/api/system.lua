@@ -43,14 +43,41 @@ define("PlaySound", function() return true end)
 define("PlaySoundFile", function() return true end)
 
 if edition.secrets then
-  define("issecretvalue", function(value) return self.secrets[value] ~= nil end)
-  define("canaccessvalue", function(value) return self.secrets[value] == nil end)
+  local function secret(value) return self.secrets[value] ~= nil end
+  local function any(...)
+    for i = 1, select("#", ...) do
+      if secret((select(i, ...))) then return true end
+    end
+    return false
+  end
+  local function mapped(fn, ...)
+    local out, count = { ... }, select("#", ...)
+    for i = 1, count do out[i] = fn(out[i]) end
+    return unpack(out, 1, count)
+  end
+  define("issecretvalue", secret)
+  define("canaccessvalue", function(value) return self.secureDepth > 0 or not secret(value) end)
+  define("canaccessallvalues", function(...) return self.secureDepth > 0 or not any(...) end)
+  define("canaccesssecrets", function() return self.secureDepth > 0 end)
+  define("hasanysecretvalues", any)
+  define("scrubsecretvalues", function(...)
+    return mapped(function(value) if not secret(value) then return value end end, ...)
+  end)
+  define("mapvalues", function(fn, ...) return mapped(fn, ...) end)
   define("issecrettable", function() return false end)
   define("canaccesstable", function() return true end)
+  define("C_Secrets.HasSecretRestrictions", function() return true end)
+  define("C_Secrets.ShouldCooldownsBeSecret", function() return self.inCombat end)
+  define("C_Secrets.ShouldAurasBeSecret", function() return self.inCombat end)
 end
 
 -- Secure environment: enough for hooks and error handling. Nothing here models taint.
-put("issecure", function() return false end)
+put("issecure", function() return self.secureDepth > 0 end)
+put("issecurevariable", function(t, name)
+  if name == nil then name = t end
+  local who = self.tainted[name]
+  return who == nil, who
+end)
 put("securecall", function(fn, ...)
   if type(fn) == "string" then fn = env[fn] end
   return self:call("securecall", fn, ...)
@@ -112,16 +139,7 @@ define("C_AddOns.IsAddOnLoaded", loaded)
 define("IsAddOnLoaded", loaded)
 define("C_AddOns.GetNumAddOns", function() return #self.addonOrder end)
 
--- Key bindings. Changing one in combat is blocked, as the game blocks it.
-local function protected(name, fn)
-  return function(...)
-    if self.inCombat then
-      self.blocked[#self.blocked + 1] = name
-      return false
-    end
-    return fn(...)
-  end
-end
+-- Key bindings. Changing one in combat is blocked, as the game blocks it (see Client:guard).
 define("GetBindingKey", function(action)
   local out = {}
   for key, bound in pairs(self.keys) do
@@ -137,13 +155,13 @@ local function announce(event, ...)
   local args, count = { ... }, select("#", ...)
   self:schedule({ fn = function() self:fire(event, unpack(args, 1, count)) end }, 0)
 end
-define("SetBinding", protected("SetBinding", function(key, action)
+define("SetBinding", function(key, action)
   self.keys[key] = action
   announce("UPDATE_BINDINGS")
   return true
-end))
+end)
 define("GetCurrentBindingSet", function() return 1 end)
-define("SaveBindings", protected("SaveBindings", function() self.savedBindings = self.savedBindings + 1 end))
+define("SaveBindings", function() self.savedBindings = self.savedBindings + 1 end)
 
 -- Macros: client.macros[index or name] = { name = , icon = , body = }.
 define("GetMacroInfo", function(which)
@@ -169,27 +187,27 @@ define("GetNumMacros", function()
   end
   return count, 0
 end)
-define("CreateMacro", protected("CreateMacro", function(name, icon, body)
+define("CreateMacro", function(name, icon, body)
   local index = 1
   while self.macros[index] do index = index + 1 end
   self.macros[index] = { name = name, icon = icon, body = body or "" }
   announce("UPDATE_MACROS")
   return index
-end))
-define("EditMacro", protected("EditMacro", function(which, name, icon, body)
+end)
+define("EditMacro", function(which, name, icon, body)
   local index = macroIndex(which)
   if not index then return end
   local macro = self.macros[index]
   macro.name, macro.icon, macro.body = name or macro.name, icon or macro.icon, body or macro.body
   announce("UPDATE_MACROS")
   return index
-end))
-define("DeleteMacro", protected("DeleteMacro", function(which)
+end)
+define("DeleteMacro", function(which)
   local index = macroIndex(which)
   if not index then return end
   self.macros[index] = nil
   announce("UPDATE_MACROS")
-end))
+end)
 
 local function getCVar(name) return self.cvars[name] end
 local function setCVar(name, value)

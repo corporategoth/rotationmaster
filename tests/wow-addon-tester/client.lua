@@ -9,6 +9,72 @@ local Surface = dofile(root .. "/surface.lua")
 local Client = {}
 Client.__index = Client
 
+-- Secret values: what each hides, and the one metatable they share. One registry for all clients, so that the string
+-- functions (which are the interpreter's own) recognize them.
+local SECRETS = setmetatable({}, { __mode = "k" })
+local PROTO = newproxy(true)
+
+local function secretOf(value)
+  local proxy = newproxy(PROTO)
+  SECRETS[proxy] = { kind = type(value), value = value }
+  return proxy
+end
+
+local function reveal(value)
+  local held = SECRETS[value]
+  if held then return held.value end
+  return value
+end
+
+local function anySecret(...)
+  for i = 1, select("#", ...) do
+    if SECRETS[(select(i, ...))] then return true end
+  end
+  return false
+end
+
+do
+  local meta = getmetatable(PROTO)
+  local function refuse(what)
+    return function() error("attempt to " .. what .. " a secret value", 2) end
+  end
+  for _, name in ipairs({ "__add", "__sub", "__mul", "__div", "__mod", "__pow", "__unm" }) do
+    meta[name] = refuse("perform arithmetic on")
+  end
+  meta.__lt, meta.__le, meta.__eq = refuse("compare"), refuse("compare"), refuse("compare")
+  meta.__len, meta.__call = refuse("measure"), refuse("call")
+  meta.__index, meta.__newindex = refuse("index"), refuse("index")
+  meta.__tostring = function() return "<secret>" end
+  -- Joining is allowed, and the result is secret.
+  meta.__concat = function(a, b) return secretOf(tostring(reveal(a)) .. tostring(reveal(b))) end
+
+  -- ("%d"):format(secret) goes to the interpreter's string library, so the rule has to live there.
+  local format = string.format
+  string.format = function(pattern, ...)
+    if not (SECRETS[pattern] or anySecret(...)) then return format(pattern, ...) end
+    local args, count = { ... }, select("#", ...)
+    for i = 1, count do args[i] = reveal(args[i]) end
+    return secretOf(format(reveal(pattern), unpack(args, 1, count)))
+  end
+end
+
+-- The long-standing protected functions: Blizzard's documentation marks few of the global ones.
+local FORBIDDEN = {}
+for name in ([[CastSpellByName CastSpellByID CastSpell CastShapeshiftForm CastPetAction UseAction UseItemByName
+  UseInventoryItem C_Container.UseContainerItem TargetUnit TargetNearestEnemy TargetNearestFriend ClearTarget
+  AssistUnit FocusUnit ClearFocus AttackTarget PetAttack SpellStopCasting SpellTargetUnit RunMacro RunMacroText
+  JumpOrAscendStart MoveForwardStart MoveForwardStop MoveBackwardStart TurnLeftStart TurnRightStart
+  StrafeLeftStart StrafeRightStart ToggleAutoRun InteractUnit C_Spell.CastSpell]]):gmatch("%S+") do
+  FORBIDDEN[name] = true
+end
+-- Allowed to add-ons out of combat only.
+local COMBAT_LOCKED = { SetBinding = true, SaveBindings = true, CreateMacro = true, EditMacro = true,
+  DeleteMacro = true, PickupAction = true, PlaceAction = true, SetBindingClick = true, SetOverrideBinding = true }
+-- Helpers whose whole purpose is to be given secrets, whatever their documentation says.
+local TAKES_SECRETS = { issecretvalue = true, canaccessvalue = true, canaccessallvalues = true,
+  hasanysecretvalues = true, scrubsecretvalues = true, mapvalues = true, issecrettable = true, canaccesstable = true,
+  type = true, tostring = true }
+
 -- What the game gives addons from the Lua library. No files, processes or modules.
 local STD = { "assert", "error", "getmetatable", "ipairs", "loadstring", "next", "pairs", "pcall", "rawequal",
   "rawget", "rawset", "select", "setmetatable", "tonumber", "tostring", "unpack", "_VERSION", "newproxy",
@@ -35,7 +101,7 @@ local function namespace(self, space)
   local table_ = setmetatable({}, { __index = function(t, member)
     local members = self.surface.spaces[space]
     if members and members[member] and not self.removed[space .. "." .. member] then
-      local fn = placeholder(self, space .. "." .. member)
+      local fn = self:guard(space .. "." .. member, placeholder(self, space .. "." .. member))
       rawset(t, member, fn)
       return fn
     end
@@ -49,11 +115,15 @@ local function makeEnv(self)
   for _, name in ipairs(STD) do env[name] = _G[name] end
   env.string, env.math, env.table, env.coroutine = copy(string), copy(math), copy(table), copy(coroutine)
   env._G = env
-  return setmetatable(env, { __index = function(_, name)
+  return setmetatable(env, { __newindex = function(t, name, value)
+    -- A global an add-on creates is tainted by it. (The library itself writes with rawset.)
+    self.tainted[name] = self.currentAddon or "UnknownAddon"
+    rawset(t, name, value)
+  end, __index = function(_, name)
     if type(name) ~= "string" or self.removed[name] then return nil end
     if self.surface.spaces[name] then return namespace(self, name) end
     if self.surface.globals[name] then
-      local fn = placeholder(self, name)
+      local fn = self:guard(name, placeholder(self, name))
       rawset(env, name, fn)
       return fn
     end
@@ -62,6 +132,7 @@ end
 
 -- Sets "Name" or "Space.Name" in the environment, without asking whether the edition has it.
 function Client:put(name, value)
+  if self.surface:has(name) then value = self:guard(name, value) end
   local space, member = name:match("^([%w_]+)%.([%w_]+)$")
   if not space then
     rawset(self.env, name, value)
@@ -255,32 +326,56 @@ function Client:combat(on)
   end
 end
 
--- A value the game will not let an addon read. Arithmetic, ordering, joining and indexing raise, as in game.
--- (Lua cannot trap `==` against a plain value: that silently answers false.)
+-- A value the game will not let an addon read: it can be stored, passed on, joined and formatted (staying secret),
+-- but arithmetic, comparison, measuring, indexing and calling raise. type() answers with the hidden type.
+-- (Lua cannot trap `if secret then` or `t[secret] = ...`, which the game also refuses for some.)
 function Client:secret(value)
   if not self.edition.secrets then
     error("wow-addon-tester: " .. self.edition.name .. " has no secret values", 2)
   end
-  -- All of a client's secrets share one metatable, or Lua 5.1 would not call __lt and __le between two.
-  if self.secretProto then
-    local proxy = newproxy(self.secretProto)
-    self.secrets[proxy] = { kind = type(value), value = value }
-    return proxy
+  return secretOf(value)
+end
+
+-- The value behind a secret, for a test's own assertions.
+function Client:reveal(value) return reveal(value) end
+
+-- Runs fn as the game's own code would: protected actions are allowed and secrets may be passed anywhere.
+function Client:secure(fn, ...)
+  self.secureDepth = self.secureDepth + 1
+  local results = { pcall(fn, ...) }
+  self.secureDepth = self.secureDepth - 1
+  if not results[1] then error(results[2], 2) end
+  return unpack(results, 2)
+end
+
+-- An action add-on code may not take: it does not happen, the game announces it, and client.blocked lists it.
+function Client:block(event, what)
+  self.blocked[#self.blocked + 1] = what
+  if self.surface.events[event] then self:fire(event, self.currentAddon or "UnknownAddon", what) end
+end
+
+-- Applies protection and secret rules to a function before add-ons can reach it.
+function Client:guard(name, fn)
+  if type(fn) ~= "function" then return fn end
+  local forbidden = FORBIDDEN[name] or self.surface.protected[name]
+  local locked = COMBAT_LOCKED[name]
+  local refuses = self.edition.secrets and self.surface.secretsRefused[name] and not TAKES_SECRETS[name]
+  if not (forbidden or locked or refuses) then return fn end
+  return function(...)
+    if self.secureDepth == 0 then
+      if refuses and anySecret(...) then error(name .. ": secret values cannot be passed by add-on code", 2) end
+      if locked then
+        if self.inCombat then
+          self:block("ADDON_ACTION_BLOCKED", name)
+          return false
+        end
+      elseif forbidden then
+        self:block("ADDON_ACTION_FORBIDDEN", name)
+        return
+      end
+    end
+    return fn(...)
   end
-  local proxy = newproxy(true)
-  self.secretProto = proxy
-  local meta = getmetatable(proxy)
-  local function refuse(what)
-    return function() error("attempt to " .. what .. " a secret value", 2) end
-  end
-  for _, name in ipairs({ "__add", "__sub", "__mul", "__div", "__mod", "__pow", "__unm" }) do
-    meta[name] = refuse("perform arithmetic on")
-  end
-  meta.__lt, meta.__le, meta.__eq = refuse("compare"), refuse("compare"), refuse("compare")
-  meta.__concat, meta.__len = refuse("join or measure"), refuse("measure")
-  meta.__index, meta.__newindex = refuse("index"), refuse("index")
-  meta.__tostring = function() return "<secret>" end
-  return self:secret(value)
 end
 
 -- Links a setter to a getter, so that the getter answers with what was set. keys: how many leading arguments say
@@ -306,13 +401,6 @@ function Client:pair(options)
   end)
 end
 
--- The value behind a secret, for a test's own assertions.
-function Client:reveal(value)
-  local held = self.secrets[value]
-  if held then return held.value end
-  return value
-end
-
 local M = {}
 
 -- options: edition (required), strict (calling an API with no behavior is an error), locale, every_spell.
@@ -325,7 +413,7 @@ function M.new(options)
   local self = setmetatable({
     edition = edition, surface = Surface.get(root, edition.name), strict = options.strict == true,
     locale = options.locale or "enUS", everySpell = options.every_spell == true, removed = {}, unmocked = {}, errors = {}, printed = {}, objects = {},
-    timers = {}, timerId = 0, clock = 1000, inCombat = false, secrets = setmetatable({}, { __mode = "k" }),
+    timers = {}, timerId = 0, clock = 1000, inCombat = false, secrets = SECRETS, secureDepth = 0, tainted = {},
     customEvents = {}, addons = {}, addonOrder = {}, addonPaths = {}, blocked = {},
   }, Client)
   self.env = makeEnv(self)

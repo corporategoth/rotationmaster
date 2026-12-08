@@ -17,7 +17,9 @@ local function load(root, edition)
     "no API data for edition '" .. edition .. "' (wow-addon-tester/data)")
   local data = chunk()
   local self = setmetatable({ edition = edition, globals = {}, spaces = {}, events = set(data.events),
-    widgets = {}, handlers = {}, enums = data.enums }, Surface)
+    widgets = {}, handlers = {}, enums = data.enums, protected = set(data.protected or ""),
+    protectedMethods = set(data.protectedMethods or ""), secretsRefused = set(data.secretsRefused or ""),
+    secretMethods = set(data.secretMethods or ""), secretReturns = set(data.secretReturns or "") }, Surface)
   for _, list in ipairs({ data.functions, data.framexml }) do
     for name in list:gmatch("%S+") do
       local space, member = name:match("^([%w_]+)%.([%w_]+)$")
