@@ -31,9 +31,22 @@ touch `core.hooksPath`).
 | `python3 tests/test_us_spelling.py` | American English in enUS (main and text bundles), help text and Markdown | seconds |
 | `python3 tests/test_locale_bundles.py`, `python3 tests/test_locale_ids.py`, `lua5.1 tests/text_bundles.lua` | The load-on-demand text bundles: complete in ten languages, one owner per key, fresh index, nothing loaded at startup | seconds |
 | `lua5.1 tests/<name>.lua`, `luajit tests/<name>.lua` | One suite | usually under a second |
+| `luajit tests/wow-addon-tester/cli.lua tests/spec` | Game specs: the add-on loaded as each of five games loads it (see below) | seconds |
+| `python3 tools/ui_test.py` | Draws the main window in Addon Mockery Forever; skipped without it | seconds |
 
 `tools/check_all.py --json out.json` also writes every command's exit code and duration. `default_corpus.lua` is the one
 very slow suite (about 35 minutes on one core of a loaded machine); `tools/check_all.py --list` prints the command list without running anything.
+
+### Game specs and UI drawing
+
+`tests/spec/*_spec.lua` run on [WoW Addon Tester](../../tests/wow-addon-tester), a vendored copy (never edit it; change WoW Addon Tester and
+vendor it again with its `tools/vendor.py`). A spec loads the add-on from its TOC with the real libraries and class
+module on an edition's API surface, then drives it: `spec.client{ edition = "forever" }`, `wow:load_addon`, `wow:login`,
+`wow:slash`, `wow:click`, `wow:combat`. Prefer a spec for new behavior that crosses files or depends on the game; the
+suites under `tests/` with their own fixtures stay as they are.
+
+`tools/ui_test.py` needs node and a checkout of Addon Mockery Forever (`ADDON_MOCKERY`, default
+`~/src/AddonMockeryForever`) and writes `dist/ui.html`.
 
 ### Heavy runs
 

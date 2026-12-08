@@ -28,6 +28,11 @@ def main():
                 [sys.executable, 'tools/function_comments.py', '--check']]
     if not args.static:
         commands.extend([
+            # The add-on loaded as each game loads it (tests/wow-addon-tester is a vendored copy of WoW Addon Tester), and a drawing
+            # of it in Addon Mockery Forever where that is installed.
+            ['lua5.1', 'tests/wow-addon-tester/cli.lua', 'tests/spec'],
+            ['luajit', 'tests/wow-addon-tester/cli.lua', 'tests/spec'],
+            [sys.executable, 'tools/ui_test.py'],
             [sys.executable, 'tests/test_integration_projects.py'],
             ['lua5.1', 'tests/integration_compatibility.lua'],
             ['luajit', 'tests/integration_compatibility.lua'],

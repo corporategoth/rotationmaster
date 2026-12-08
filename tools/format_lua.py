@@ -8,7 +8,7 @@
   python3 tools/format_lua.py --write --stdout F      print the formatted text instead of writing it
   python3 tools/format_lua.py --check F...            list the files whose layout differs (exit 1), write nothing
   python3 tools/format_lua.py --tree [--write|--check]   every file the formatter owns: all tracked Lua except Libs/,
-                                                      LibsAugment/, Locales/, Assets/, Modules/, tools/vendor/, generated
+                                                      LibsAugment/, Locales/, Assets/, Modules/, tools/vendor/, tests/wow-addon-tester/ (vendored), generated
                                                       files and the test sources other tests read as text
 
 A copyright notice comment (tools/copyright.py) at the top of a file stays the first line, followed by one blank line.
@@ -59,7 +59,7 @@ INDENT = 4
 GENERATED_BEGIN = '-- BEGIN GENERATED RM SOURCE BINDINGS'
 
 # Files the formatter never touches when it walks the tree (--tree).
-EXEMPT_PREFIXES = ('Libs/', 'LibsAugment/', 'Locales/', 'Assets/', 'Modules/', 'tools/vendor/')
+EXEMPT_PREFIXES = ('Libs/', 'LibsAugment/', 'Locales/', 'Assets/', 'Modules/', 'tools/vendor/', 'tests/wow-addon-tester/')
 EXEMPT_FILES = {
     # Written by a generator.
     'Data/artwork.lua', 'Data/builtin_sources.lua', 'Data/talent_trees.lua', 'Data/spell_effects_forever.lua', 'Data/spell_effects_retail.lua', 'Data/text_bundle_index.lua',

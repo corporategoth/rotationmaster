@@ -20,7 +20,7 @@ default_install_hook_types: [pre-commit, pre-push]
 
 # Vendored libraries, fonts, art and the large frozen fixtures are not reformatted or re-scanned: their bytes are
 # pinned (Libs/UPSTREAM.json, tests/fixtures) and changing them is its own decision.
-exclude: '^(Libs/|LibsAugment/|Fonts/|Assets/.*\.(tga|blp|png)$|textures/|tools/vendor/|tests/fixtures/)'
+exclude: '^(Libs/|LibsAugment/|Fonts/|Assets/.*\.(tga|blp|png)$|textures/|tools/vendor/|tests/fixtures/|tests/wow-addon-tester/)'
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
